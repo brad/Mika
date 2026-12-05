@@ -19,8 +19,9 @@ android {
         applicationId = "com.wangzan101.mika"
         minSdk = 29
         targetSdk = 35
-        versionCode = 55
-        versionName = "0.1.54"
+        // develop-local 的 CI 用 -PversionCode/-PversionName 盖版本号,本地构建保持上游值
+        versionCode = providers.gradleProperty("versionCode").map(String::toInt).getOrElse(55)
+        versionName = providers.gradleProperty("versionName").getOrElse("0.1.54")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
         // 关于页版本号后的 Beta 标记;出正式版时改成 false
@@ -70,7 +71,26 @@ android {
     // 评测任务集(仓库根目录 eval/tasks)打进测试包的 assets,真机评测跑器从那里读题
     sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("eval/tasks"))
 
+    // develop-local 的 CI 签名:密钥库路径和密码从环境变量读(GitHub Actions secrets),不在仓库里。
+    // 没设这些变量时 release 包不签名,和上游一致。
+    signingConfigs {
+        create("localRelease") {
+            val keystoreFile = System.getenv("KEYSTORE_FILE")
+            if (!keystoreFile.isNullOrBlank()) {
+                storeFile = file(keystoreFile)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        getByName("release") {
+            if (!System.getenv("KEYSTORE_FILE").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("localRelease")
+            }
+        }
         // 真机验收时并排安装,保留发行版和用户数据;默认构建标识不变。
         if (providers.gradleProperty("devInstall").isPresent) getByName("debug") {
             applicationIdSuffix = ".dev"
