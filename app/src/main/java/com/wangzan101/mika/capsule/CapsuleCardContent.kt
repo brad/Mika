@@ -67,6 +67,7 @@ object CardCopy {
     val TAKE_OVER: String get() = tr(R.string.action_take_over)
     val RESUME: String get() = tr(R.string.chat_continue)
     val APPROVE_ONCE_ONLY: String get() = tr(R.string.card_approve_once)
+    val APPROVE_FOR_TASK: String get() = tr(R.string.confirm_allow_task)
     val DECLINE: String get() = tr(R.string.action_decline)
     val SEE_PROCESS: String get() = tr(R.string.card_see_process)
     val BACK_TO_MIKA: String get() = tr(R.string.card_back_to_mika)
@@ -95,6 +96,8 @@ interface CardActions {
     fun resume(runKey: String)
     fun answer(runKey: String, text: String)
     fun approve(runKey: String, requestKey: Int)
+    /** 同意,并且这次任务内同类的不再问;默认同 [approve]。 */
+    fun approveForTask(runKey: String, requestKey: Int) = approve(runKey, requestKey)
     fun decline(runKey: String, requestKey: Int)
     fun openMika(conversationId: String)
     fun zoom(on: Boolean)
@@ -123,12 +126,6 @@ interface CardActions {
     fun voiceChat() {}
     /** 胶囊卡片里切换「引导 / 排队」。 */
     fun setFollowUpMode(mode: FollowUpMode) {}
-    /** 标题栏的电源按钮:在卡片里换成「完全退出」的确认,不马上退。 */
-    fun askQuit() {}
-    /** 退出确认里的「取消」:回到刚才那张卡片。 */
-    fun cancelQuit() {}
-    /** 退出确认里的「退出」:真正完全退出 Mika。 */
-    fun quit() {}
 }
 
 /** 截下来、挂在输入框上面等着发的一屏:[thumb] 是缩略图(不让截图的页面没有)。 */

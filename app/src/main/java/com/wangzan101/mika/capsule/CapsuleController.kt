@@ -14,10 +14,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.snapshotFlow
 import android.graphics.Rect
-import com.wangzan101.mika.record.RunStore
+import com.wangzan101.mika.record.RunRecordStore
 import com.wangzan101.mika.cap.web.KeptPage
 import com.wangzan101.mika.core.cap.web.KeptPageClose
 import com.wangzan101.mika.chat.ConversationStore
+import com.wangzan101.mika.chat.CurrentChat
 import kotlinx.coroutines.withContext
 import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.cap.phone.a11y.OverlayDrag
@@ -26,7 +27,6 @@ import com.wangzan101.mika.cap.phone.a11y.OverlayPlacement
 import com.wangzan101.mika.cap.phone.a11y.OverlayWindow
 import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
 import com.wangzan101.mika.core.agent.TaskState
-import com.wangzan101.mika.core.assembly.knownTools
 import com.wangzan101.mika.core.run.record.RunEvent
 import com.wangzan101.mika.settings.FeatureFlags
 import com.wangzan101.mika.task.DeviceStateWatcher
@@ -79,7 +79,7 @@ import kotlinx.coroutines.launch
  * 展开,只有**从半圆拖出来**这一下直接到位、从第一帧就跟手。
  * 卡片左右居中(对话卡片固定高,任务卡片按内容高、最多一样高),按着标题栏上下拖,上边的比例另记一份,换卡片时上边不动;
  * 对话卡片的来回从 [ConversationStore] 读(和对话页同一份),
- * 操作过的 App 从那一轮的运行记录([RunStore])里读。
+ * 操作过的 App 从那一轮的运行记录([RunRecordStore])里读。
  * 浮层画不出来(服务刚断开、系统不让)时这个服务实例上不再重试,胶囊不出现,通知照旧。全部在主线程。
  */
 class CapsuleController(
@@ -94,7 +94,7 @@ class CapsuleController(
     internal val flags = FeatureFlags.get(context)
     /** 任务结束后留在后台运行的那一页(没有任务时胶囊说它,卡片里能看画面、关掉)。 */
     internal val keeper get() = (context.applicationContext as MikaApp).pageKeeper
-    internal val toolLabels by lazy { ToolLabels(knownTools()) }
+    internal val toolLabels by lazy { ToolLabels() }
     internal val appLabels = HashMap<String, String>()
     /** 各任务这一问一答此刻的样子,和对话页同一套推法(步骤、要你做的事、结果)。 */
     internal val exchanges = HashMap<String, Exchange>()
@@ -135,14 +135,12 @@ class CapsuleController(
      * 收起([resetCard])、在里面开始说了([startIn] 之后卡片跟着 [follow] 看回答)、胶囊变成急事时清掉。
      */
     internal var pinned: CardView.Chat? = null
-    /** 卡片里此刻是常用任务的小列表(扇形里点了「常用任务」,见 [SavedCard]);和 [quitConfirm] 一样替掉卡片内容。 */
+    /** 卡片里此刻是常用任务的小列表(扇形里点了「常用任务」,见 [SavedCard]);替掉卡片内容。 */
     /** 钉在四格里的小应用(编号 → 名字),后台读([refreshMiniApps]);还没读到为 null,那格照留、用「小应用」兜底。 */
     internal var miniAppNames: Map<String, String>? = null
     internal var savedList by mutableStateOf(false)
     /** 卡片里此刻在填一条常用任务的空(见 [FillCard]),填好发进 [pinned];和 [savedList] 一样替掉卡片内容、一起清掉。 */
     internal var savedFill by mutableStateOf<SavedFill?>(null)
-    /** 卡片标题栏的电源按钮点过:卡片里换成「完全退出」的确认,不马上退。 */
-    internal var quitConfirm by mutableStateOf(false)
 
     /** 长按说话;[talkIdle] 是空闲图标上开始说时去读的最近那段对话(说完发给它)。 */
     internal val talk = CapsuleTalk(context, { (context.applicationContext as MikaApp).voice }, scope, ::spoken)
@@ -168,7 +166,7 @@ class CapsuleController(
     internal var threadMark: Any? = null
     internal var threadJob: Job? = null
     internal val placesOf = HashMap<String, List<String>>()
-    internal val runStore by lazy { RunStore(context) }
+    internal val runRecords: RunRecordStore get() = (context.applicationContext as com.wangzan101.mika.MikaApp).runRecords
 
     /** 卡片看得见的最高高度(像素,按屏幕和输入法定);0 是还没摆过。[cardFraction] 是卡片上边的比例,记在 [FeatureFlags]。 */
     internal var cardHeight by mutableIntStateOf(0)
@@ -246,8 +244,7 @@ class CapsuleController(
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start() {
         val screen = DeviceStateWatcher(context) { -1 }
-        // 用户点了「完全退出」:按开关关着算,直到用户重新打开 Mika([resume] 清掉标记后再亮出来)
-        val mode = combine(flags.capsuleModeChanges(), flags.quitChanges()) { m, quit -> if (quit) CapsuleMode.Off else m }
+        val mode = flags.capsuleModeChanges()
         val fullscreen = combine(flags.capsuleHideFullscreenChanges(), ScreenAccessibility.instance, mode) { enabled, service, m ->
             service.takeIf { enabled && m != CapsuleMode.Off }
         }.flatMapLatest { service -> service?.overlays()?.fullscreenChanges() ?: flowOf(false) }
@@ -270,7 +267,10 @@ class CapsuleController(
                 keeper.page,
                 // 主动能力判为值得提醒、还没看的条数(只要个数)
                 com.wangzan101.mika.proactive.NoticeHintList.unseenCount(context),
-            ) { s, _, kept, notices -> s.copy(kept = kept, notices = notices) }.collect(::render)
+            ) { s, _, kept, notices -> s.copy(kept = kept, notices = notices) }
+                // 用户在 Mika 里开着哪个对话:开着办完那件的对话就算看过结果
+                .combine(ConversationStore.shared(context).current) { s, current -> s.copy(viewing = (current as? CurrentChat.Open)?.id) }
+                .collect(::render)
         }
         // 「长按胶囊直接说话」开关变了:长按马上按新的来(见 [applyDrag])
         scope.launch { flags.capsuleHoldToTalkChanges().collect { applyDrag() } }
@@ -317,16 +317,9 @@ class CapsuleController(
         })
     }
 
-    /** 用户点了「完全退出」:马上拆掉浮层。进程可能被无障碍服务重新拉起,届时按退出标记不再画(见 [start])。 */
+    /** 导入备份后关闭 Mika:马上拆掉浮层,不等进程结束([com.wangzan101.mika.MikaRestart])。 */
     fun stopNow() {
-        quitConfirm = false
         hide(clearLastLook = true)
-    }
-
-    /** 用户又打开了 Mika:退出标记已清掉,按此刻的状态重新画(进程没被杀、又回到前台时用得上)。 */
-    fun resume() {
-        quitConfirm = false
-        refresh()
     }
 
     internal data class RenderSettings(
@@ -347,6 +340,8 @@ class CapsuleController(
         val cardScale: CapsuleCardScale = CapsuleCardScale.DEFAULT,
         val hideAtEdge: Boolean = false,
         val fullscreen: Boolean = false,
+        /** 用户在 Mika 里此刻开着的对话(见 [CapsuleInputs.viewing])。 */
+        val viewing: String? = null,
     )
 
     /**
@@ -515,6 +510,7 @@ class CapsuleController(
         override fun resume(runKey: String) = TaskService.resume(context, runKey)
         override fun answer(runKey: String, text: String) = TaskService.answer(context, text, runKey)
         override fun approve(runKey: String, requestKey: Int) = TaskService.approve(context, requestKey, runKey)
+        override fun approveForTask(runKey: String, requestKey: Int) = TaskService.approveForTask(context, requestKey, runKey)
         override fun decline(runKey: String, requestKey: Int) = TaskService.decline(context, requestKey, runKey)
         override fun openMika(conversationId: String) {
             open(conversationId)
@@ -535,19 +531,6 @@ class CapsuleController(
         }
         override fun setFollowUpMode(mode: FollowUpMode) {
             inputUi = inputUi.copy(followUpMode = mode)
-        }
-        override fun askQuit() {
-            closeInput()
-            // 确认卡片没有自己的标题栏可拖,别拿上一张卡片的位置当把手
-            cardHandle = null
-            applyDrag()
-            quitConfirm = true
-        }
-        override fun cancelQuit() {
-            quitConfirm = false
-        }
-        override fun quit() {
-            com.wangzan101.mika.MikaQuit.quit(context)
         }
         override fun closeKeptPage() {
             keeper.close(KeptPageClose.User)

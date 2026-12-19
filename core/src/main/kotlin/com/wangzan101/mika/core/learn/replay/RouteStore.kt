@@ -23,6 +23,12 @@ interface RouteStore {
     }
 }
 
+/** 恢复一条停用的路线:清掉失误计数,下次又能照着做。 */
+fun Route.restored(): Route = copy(disabled = false, consecutiveMisses = 0, missStep = null, consecutiveBlocked = 0, blockedStep = null)
+
+/** 运行记录里「一条路线刚被停用」这一笔([com.wangzan101.mika.core.run.record.RunEvent.State] 的名字,细节是路线的编号)。 */
+const val ROUTE_DISABLED_STATE = "route_disabled"
+
 /** 同一个模板:按原字比(小应用页面值带着一对看不见的标记,见 [PageValues])。 */
 fun sameTemplate(a: Route, b: Route): Boolean = PageValues.plain(a.template) == PageValues.plain(b.template)
 
@@ -32,10 +38,13 @@ fun samePath(a: Route, b: Route): Boolean =
 
 /**
  * 替换同模板旧路线时新路线带上什么:成功计数取最大;路径没变就沿用失误计数和停用状态
- * (同一条路之前在哪一步对不上,换个新记录不该抹掉);路径变了是新做法,失误计数从零开始。
+ * (同一条路之前在哪一步对不上,换个新记录不该抹掉);路径变了是新做法,失误计数从零开始。名字新路线没有就沿用旧的。
  */
 fun replacing(r: Route, old: List<Route>): Route {
     val successes = maxOf(r.successes, old.maxOfOrNull { it.successes } ?: 0)
-    val same = old.firstOrNull { samePath(it, r) } ?: return r.copy(successes = successes)
-    return r.copy(successes = successes, consecutiveMisses = same.consecutiveMisses, missStep = same.missStep, disabled = same.disabled)
+    // 名字(导入时取的标题)新路线没有就沿用旧的
+    val title = r.title ?: old.firstNotNullOfOrNull { it.title }
+    val same = old.firstOrNull { samePath(it, r) } ?: return r.copy(successes = successes, title = title)
+    return r.copy(successes = successes, consecutiveMisses = same.consecutiveMisses, missStep = same.missStep,
+        consecutiveBlocked = same.consecutiveBlocked, blockedStep = same.blockedStep, disabled = same.disabled, title = title)
 }

@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 收短信登录用 RECEIVE_SMS;手机数据能力(phonedata)读写短信、通话记录、联系人等,权限由内置助手(shell)授,
+    <!-- 手机数据能力(phonedata)读写短信、通话记录、联系人等,权限由内置助手(shell)授,
          授不上时这些工具如实报缺权限,原来经界面的做法照样能用。 -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -26,6 +26,8 @@
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+    <!-- 部分系统另加的「读取应用列表」运行时权限(原版安卓没有,声明了也无影响);声明了才授得上,见 phonedata 的 Access.Apps -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
@@ -161,7 +163,9 @@
 
     <application
         android:name=".MikaApp"
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:label="@string/app_name"
@@ -595,12 +599,13 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- 开机广播只由系统发出(受保护的广播),按要求导出 -->
+        <!-- 开机广播只由系统发出(受保护的广播),按要求导出;App 更新后(MY_PACKAGE_REPLACED)走和开机一样的恢复 -->
         <receiver
             android:name=".setup.BootRestoreReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
@@ -608,14 +613,6 @@
         </receiver>
         <receiver android:name=".task.TriggerAlarmReceiver" android:exported="false" />
 
-        <!-- 外部脚本建任务的广播入口:对外开放(无权限),由「允许外部脚本建任务」开关 + 每分钟限流 + 来源标记把关 -->
-        <receiver
-            android:name=".task.ExternalScheduleReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.wangzan101.mika.SCHEDULE" />
-            </intent-filter>
-        </receiver>
         <receiver android:name=".teach.TeachReceiver" android:exported="false" />
     </application>
 

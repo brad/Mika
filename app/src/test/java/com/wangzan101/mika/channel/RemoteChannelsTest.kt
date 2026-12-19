@@ -31,6 +31,7 @@ class RemoteChannelsTest {
         val failStart: Boolean = false,
     ) : ChannelRuntime {
         override val channel = FakeChannel(id)
+        override val titleRes = 0
         var stops = 0
         var starts = 0
         val unlockAsks = mutableListOf<ChannelPeer>()
@@ -66,7 +67,7 @@ class RemoteChannelsTest {
         assertTrue(c.unlockAsks.isEmpty())
     }
 
-    /** 完全退出:登记表里每个渠道都停下监听、停掉保活服务;一个出错不挡后面的。 */
+    /** 关闭 Mika:登记表里每个渠道都停下监听、停掉保活服务;一个出错不挡后面的。 */
     @Test fun stopAllStopsEveryRegisteredChannelAndItsService() {
         val stoppedServices = mutableListOf<Class<out Service>>()
         registry.stopAll { stoppedServices += it }

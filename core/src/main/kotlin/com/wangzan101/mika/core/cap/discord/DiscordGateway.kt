@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Discord Gateway v10 WebSocket session with Heartbeat, Identify, Resume, and DM MESSAGE_CREATE dispatch.
+ * Discord Gateway v10 WebSocket session with Heartbeat, Identify, Resume, and MESSAGE_CREATE dispatch
+ * (DMs always; server channels only when [runSession] is called with `includeGuilds`).
  */
 class DiscordGateway(
     /** 调用方给:走 NetProxy 的代理设置,readTimeout 设 0、带 ping(长连接)。 */
@@ -57,6 +58,7 @@ class DiscordGateway(
         gatewayUrl: String,
         rawToken: String,
         resume: ResumeState = ResumeState(),
+        includeGuilds: Boolean = false,
         onEvent: suspend (Event) -> Unit,
     ): ResumeState = withContext(Dispatchers.IO) {
         val token = DiscordApi.sanitizeToken(rawToken)
@@ -129,7 +131,7 @@ class DiscordGateway(
                         if (!sessionId.isNullOrBlank() && seq.get() != null) {
                             ws.send(buildResumePayload(token, sessionId!!, seq.get()!!))
                         } else {
-                            ws.send(buildIdentifyPayload(token))
+                            ws.send(buildIdentifyPayload(token, includeGuilds))
                         }
                     }
 
@@ -158,7 +160,7 @@ class DiscordGateway(
                         }
                         delay(1_500L)
                         if (!resumable) {
-                            ws.send(buildIdentifyPayload(token))
+                            ws.send(buildIdentifyPayload(token, includeGuilds))
                         } else {
                             ws.close(4000, "Invalid resumable session")
                             break
@@ -181,7 +183,8 @@ class DiscordGateway(
                             "MESSAGE_CREATE" -> {
                                 val d = frame.d ?: continue
                                 val msg = runCatching { json.decodeFromJsonElement(DiscordMessage.serializer(), d) }.getOrNull() ?: continue
-                                if (!msg.author.bot && msg.guildId == null) {
+                                // 没订服务器消息时只交私信;订了(群聊开关打开)服务器频道里的也交,收不收由渠道按 @ 标记和开关决定
+                                if (!msg.author.bot && (msg.guildId == null || includeGuilds)) {
                                     onEvent(Event.Message(msg))
                                 }
                             }
@@ -203,11 +206,11 @@ class DiscordGateway(
         ResumeState(sessionId, resumeUrl, seq.get())
     }
 
-    private fun buildIdentifyPayload(token: String): String = buildJsonObject {
+    private fun buildIdentifyPayload(token: String, includeGuilds: Boolean = false): String = buildJsonObject {
         put("op", OP_IDENTIFY)
         put("d", buildJsonObject {
             put("token", token)
-            put("intents", GATEWAY_INTENTS)
+            put("intents", if (includeGuilds) GATEWAY_INTENTS or INTENT_GUILD_MESSAGES else GATEWAY_INTENTS)
             put("properties", buildJsonObject {
                 put("os", "android")
                 put("browser", "mika")
@@ -250,5 +253,6 @@ class DiscordGateway(
          * 不必让用户去开发者后台打开它;申请没开的特权 intent 反而会被网关以 4014 断开。
          */
         const val GATEWAY_INTENTS = 1 shl 12
+        const val INTENT_GUILD_MESSAGES = 1 shl 9
     }
 }

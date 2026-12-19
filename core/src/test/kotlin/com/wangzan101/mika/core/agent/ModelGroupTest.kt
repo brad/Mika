@@ -427,6 +427,29 @@ class ModelCallerGroupTest {
         assertEquals(reply("b1"), answer)
         assertTrue(sent.single().flatMap { it.parts }.none { it is Part.Thinking })
     }
+
+    @Test
+    fun healthClearProviderOnlyDropsThatProvider() {
+        val now = 1_000L
+        val health = ModelHealthRegistry { now }
+        val p1m1 = MemberKey("p1", "m1")
+        val p1m2 = MemberKey("p1", "m2")
+        val p2m1 = MemberKey("p2", "m1")
+
+        health.noteFailure(p1m1, ModelError.Network())
+        health.noteFailure(p1m2, ModelError.Network())
+        health.noteFailure(p2m1, ModelError.Network())
+        assertFalse(health.available(p1m1))
+        assertFalse(health.available(p1m2))
+        assertFalse(health.available(p2m1))
+
+        health.clearProvider("p1")
+        assertTrue(health.available(p1m1))
+        assertTrue(health.available(p1m2))
+        assertEquals(MemberHealth(), health.snapshot(p1m1))
+        assertEquals(MemberHealth(), health.snapshot(p1m2))
+        assertFalse(health.available(p2m1))
+    }
 }
 
 class FailoverPolicyTest {
@@ -437,8 +460,6 @@ class FailoverPolicyTest {
             ModelError.StreamCut(), ModelError.Server(503), ModelError.ModelNotFound(), ModelError.ModelNotAvailable(),
             ModelError.ToolsUnsupported(), ModelError.ChatGptLimitReached(), ModelError.ChatGptNotEligible(),
             ModelError.SignInExpired(), ModelError.AccountPlanNotAllowed("xAI"),
-            // 预算按服务商算:同组别家成员还有机会,组内要换
-            ModelError.DailyBudgetExceeded("p", 100, 100),
         ).forEach { assertTrue(it::class.simpleName, FailoverPolicy.canFailover(it)) }
     }
 
@@ -448,6 +469,7 @@ class FailoverPolicyTest {
             ModelError.ContentRefused(), ModelError.ContextTooLong(), ModelError.BadResponse(),
             ModelError.Server(400), ModelError.GroupUnavailable(), ModelError.GroupExhausted(),
         ).forEach { assertTrue(it::class.simpleName, !FailoverPolicy.canFailover(it)) }
+        assertTrue(FailoverPolicy.canFailover(ModelError.BadResponse("坏帧", inStream = true)))
     }
 
     @Test
@@ -456,7 +478,6 @@ class FailoverPolicyTest {
         assertEquals(60_000L, FailoverPolicy.cooldownMs(ModelError.Server(503), 2))
         assertEquals(10 * 60_000L, FailoverPolicy.cooldownMs(ModelError.Server(503), 9))
         assertEquals(5 * 60_000L, FailoverPolicy.cooldownMs(ModelError.Auth(), 1))
-        assertEquals(5 * 60_000L, FailoverPolicy.cooldownMs(ModelError.DailyBudgetExceeded("p", 100, 100), 1))
         assertEquals(12_000L, FailoverPolicy.cooldownMs(ModelError.RateLimited(12_000), 1))
     }
 

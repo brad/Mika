@@ -115,8 +115,10 @@ internal object HttpSupport {
      * 终态(如 OpenAI 的 [DONE]、Anthropic 的 message_stop),读循环就此收尾并关闭连接——
      * 有的服务器发完终态后并不主动关流(经隧道时生成完却静默挂到读超时),
      * 此时不能干等 EOF。调用者仍按各自协议判断有没有正常收尾,没收尾算 [ModelError.StreamCut]。
-     * 一个事件都没有、又不是事件流格式的成功响应(比如地址指到了网页)算 [ModelError.BadResponse]。
-     * 读超时在这里按数据计:只有保活行(注释、空行、event / id / retry)时最多再等一个读超时,见 [SseStallWatch]。
+     * 一个事件都没有、又不是事件流格式的成功响应(比如地址指到了网页)算 [ModelError.BadResponse](配置问题,不重试);
+     * 成功响应却没有正文算流里的问题([ModelError.BadResponse.inStream],和 [ModelError.StreamCut] 一样重试)。
+     * 读超时在这里按数据计:只有保活行(注释、空行、event / id / retry、数据为空白的事件)时最多再等一个读超时,
+     * 见 [SseStallWatch]。
      */
     suspend fun stream(http: OkHttpClient, req: Request, onEvent: (String) -> Boolean): RawResponse =
         observe(req) { attempt -> streamRaw(http, req, attempt, onEvent) }.also(::requireProxyAccepted)
@@ -145,9 +147,9 @@ internal object HttpSupport {
                                 if (cont.isActive) cont.resume(RawResponse(it.code, it.header("retry-after"), it.body?.counted(progress)?.string().orEmpty()))
                                 return
                             }
-                            val source = it.body?.counted(progress)?.source() ?: throw ModelError.BadResponse("流式响应没有内容")
+                            val source = it.body?.counted(progress)?.source() ?: throw ModelError.BadResponse("流式响应没有内容", inStream = true)
                             val framer = SseFramer()
-                            // 套接字的读超时只看字节;网关在等上游时发 SSE 注释保活,字节不断它就不触发
+                            // 套接字的读超时只看字节;网关在等上游时发 SSE 注释或空 data 事件保活,字节不断它就不触发
                             val stall = SseStallWatch(http.readTimeoutMillis.toLong())
                             var events = 0
                             /** 派发一个事件;返回 true 表示协议层已到终态(如 [DONE]),读循环就此收尾,不再等连接关闭。 */
@@ -159,7 +161,8 @@ internal object HttpSupport {
                             }
                             while (cont.isActive) {
                                 val line = source.readUtf8Line() ?: break
-                                if (SseFramer.isData(line)) stall.onData() else stall.stalled()?.let { throw it }
+                                // 只有带内容的 data 行算数据;空白 data 事件是保活,和注释行一样只用来对照停顿
+                                if (SseFramer.carriesData(line)) stall.onData() else stall.stalled()?.let { throw it }
                                 if (dispatch(framer.feed(line))) break
                             }
                             if (cont.isActive) {

@@ -16,8 +16,12 @@ sealed interface Outcome {
         val item: String? = null, val amount: String? = null, val address: String? = null,
     ) : Outcome
     data class Input(val prompt: String, val options: List<String>? = null) : Outcome
-    /** 模型申报不可逆操作;[foregroundApp] 是申报时读到的前台包名,读不到为 null。 */
-    data class Confirm(val request: ConfirmationRequest, val foregroundApp: String?) : Outcome
+    /**
+     * 要用户同意的一步;[foregroundApp] 是申报时读到的前台包名,读不到为 null。
+     * [taskWide]:卡片多给「这次任务内同类都允许」(见 [com.wangzan101.mika.core.action.Risk.taskWide])。
+     * [payment]:模型申报的花钱的一步(只在手机上问);为 false 时是工具声明要问的一步(拨号、重置清空),渠道里也能问。
+     */
+    data class Confirm(val request: ConfirmationRequest, val foregroundApp: String?, val taskWide: Boolean = false, val payment: Boolean = true) : Outcome
 }
 
 /**
@@ -107,5 +111,8 @@ data class HandBack(
     /** 用户已交回操作权,目标 App 恢复失败时给模型的原因。 */
     val appReturnFailure: String? = null,
 )
+
+/** 交回那一刻用户在主屏上做过的事:操作次数和停在哪个页面(取不到为 null)。[url] 是网页接管交回时的最终地址,App 接管为 null。 */
+data class HandoverActivity(val inputCount: Int, val stoppedAt: String?, val url: String? = null)
 
 

@@ -15,8 +15,9 @@ import com.wangzan101.mika.core.model.Role
  * [memoryNotes]/[usedMemory]/[skillNotes]:结果卡片下的记忆与技能提示,任务结束后补上;不进给模型的上文。
  * [result]:交出回答后判的结局([RunOutcome.wire]),后台补上;没判过为 null。
  */
+@kotlinx.serialization.Serializable
 data class Turn(
-    val userText: String, val outcome: String, val status: String, val note: String? = null, val runId: String? = null,
+    val userText: String, val outcome: String = "", val status: String, val note: String? = null, val runId: String? = null,
     val memoryNotes: List<com.wangzan101.mika.core.learn.memory.MemoryNote> = emptyList(),
     val usedMemory: List<String> = emptyList(),
     val skillNotes: List<com.wangzan101.mika.core.learn.skills.SkillNote> = emptyList(),
@@ -58,6 +59,11 @@ data class Turn(
     val edited: Boolean = false,
     /** 这句话改前的各个版本(从旧到新,有上限);原地编辑和编辑后重发都留着。 */
     val editHistory: List<String> = emptyList(),
+    /**
+     * 这句话是从哪个别的 AI 转来的(给人看的名字,如 Claude);在 Mika 里说的为 null。
+     * 前台和外部看到的对话文字都标出来(见 [com.wangzan101.mika.core.frontdesk.DeskTranscript]),界面在气泡上方写「经 …」。
+     */
+    val via: String? = null,
 )
 
 object Conversation {

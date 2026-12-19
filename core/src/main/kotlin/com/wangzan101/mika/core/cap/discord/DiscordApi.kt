@@ -1,6 +1,9 @@
 package com.wangzan101.mika.core.cap.discord
 
+import com.wangzan101.mika.core.run.ChannelMarkup
+import com.wangzan101.mika.core.run.ChannelText
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -35,12 +38,6 @@ data class DiscordApplication(
 )
 
 @Serializable
-data class DiscordChannelInfo(
-    val id: String,
-    val type: Int = 1,
-)
-
-@Serializable
 data class DiscordAttachment(
     val id: String,
     val filename: String,
@@ -65,6 +62,7 @@ data class DiscordReferencedMessage(
     val id: String,
     val content: String = "",
     val author: DiscordUser? = null,
+    val attachments: List<DiscordAttachment> = emptyList(),
 )
 
 @Serializable
@@ -88,13 +86,18 @@ private data class RateLimitResponse(
     @SerialName("retry_after") val retryAfter: Double = 1.0,
 )
 
+@Serializable
+private data class SentMessageId(
+    val id: String? = null,
+)
+
 class DiscordApiException(
     val httpCode: Int,
     val apiCode: Int? = null,
     override val message: String,
-) : IOException(message)
+) : IOException(message), com.wangzan101.mika.core.run.ChannelRejection
 
-class DiscordAuthException(message: String) : IOException(message)
+class DiscordAuthException(message: String) : IOException(message), com.wangzan101.mika.core.run.ChannelRejection
 
 data class DiscordBotIdentity(
     val user: DiscordUser,
@@ -155,19 +158,45 @@ class DiscordApi(
         "$raw/?v=10&encoding=json"
     }
 
-    suspend fun createDm(rawToken: String, recipientUserId: String): DiscordChannelInfo = withContext(Dispatchers.IO) {
-        val token = sanitizeToken(rawToken)
-        val payload = buildJsonObject { put("recipient_id", recipientUserId) }.toString()
-        val body = executeJson(
-            Request.Builder()
-                .url("$baseUrl/users/@me/channels")
-                .header("Authorization", "Bot $token")
-                .header("User-Agent", USER_AGENT)
-                .post(payload.toRequestBody(jsonMedia))
-                .build(),
+    /**
+     * 私信 [channelId] 里 [afterId] 之后的消息,按时间从旧到新。离线期间漏掉的消息靠它补。
+     * 接口带 `after` 时给紧挨着它之后的最多 [limit] 条(数组从新到旧);给满一页时用这一页最新那条接着 `after=` 往后翻,
+     * 翻到不满一页为止。先取完再按从旧到新交给调用方,任务照用户发的先后起。
+     */
+    suspend fun messagesAfter(rawToken: String, channelId: String, afterId: String, limit: Int = 100): List<DiscordMessage> =
+        withContext(Dispatchers.IO) {
+            val token = sanitizeToken(rawToken)
+            val collected = mutableListOf<DiscordMessage>()
+            var cursor = afterId
+            while (true) {
+                val page = channelMessages(token, channelId, "after=$cursor", limit)
+                val fresh = page.filter { snowflakeAfter(it.id, cursor) }
+                collected += fresh
+                // 游标每页严格往后走(只取比它新的),循环一定停得下来
+                val newest = fresh.maxWithOrNull(SNOWFLAKE_ORDER)?.id ?: break
+                if (page.size < limit) break
+                cursor = newest
+            }
+            collected.sortedWith(SNOWFLAKE_ORDER)
+        }
+
+    /** 私信历史的一页,接口按从新到旧给。[query] 是 `after=`。 */
+    private suspend fun channelMessages(token: String, channelId: String, query: String, limit: Int): List<DiscordMessage> =
+        json.decodeFromString(
+            ListSerializer(DiscordMessage.serializer()),
+            executeJsonWithRateLimit(
+                Request.Builder()
+                    .url("$baseUrl/channels/$channelId/messages?$query&limit=$limit")
+                    .header("Authorization", "Bot $token")
+                    .header("User-Agent", USER_AGENT)
+                    .get()
+                    .build(),
+            ),
         )
-        json.decodeFromString(DiscordChannelInfo.serializer(), body)
-    }
+
+    /** 雪花编号 [id] 是不是在 [after] 之后:位数多的更新,同位数按字典序。 */
+    private fun snowflakeAfter(id: String, after: String): Boolean =
+        id.length > after.length || (id.length == after.length && id > after)
 
     suspend fun sendTyping(rawToken: String, channelId: String) = withContext(Dispatchers.IO) {
         val token = sanitizeToken(rawToken)
@@ -185,20 +214,22 @@ class DiscordApi(
         channelId: String,
         text: String,
         replyToMessageId: String? = null,
-    ) = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         val token = sanitizeToken(rawToken)
-        val chunks = splitDiscordText(text)
+        val chunks = ChannelText.prepare(text, ChannelMarkup.Markdown, MAX_MESSAGE_CHARS).ifEmpty { listOf(" ") }
+        var firstMessageId: String? = null
         chunks.forEachIndexed { idx, chunk ->
             val payload = buildJsonObject {
                 put("content", chunk)
-                if (idx == 0 && !replyToMessageId.isNullOrBlank()) {
+                // 切成几条时每一条都引用同一条消息,不让后面几条变成频道里的普通消息(和 Slack 的消息列一样)
+                if (!replyToMessageId.isNullOrBlank()) {
                     put("message_reference", buildJsonObject {
                         put("message_id", replyToMessageId)
                         put("fail_if_not_exists", false)
                     })
                 }
             }.toString()
-            executeJsonWithRateLimit(
+            val body = executeJsonWithRateLimit(
                 Request.Builder()
                     .url("$baseUrl/channels/$channelId/messages")
                     .header("Authorization", "Bot $token")
@@ -206,7 +237,25 @@ class DiscordApi(
                     .post(payload.toRequestBody(jsonMedia))
                     .build(),
             )
+            if (idx == 0) {
+                firstMessageId = runCatching {
+                    json.decodeFromString(SentMessageId.serializer(), body).id?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+            }
         }
+        firstMessageId
+    }
+
+    suspend fun deleteMessage(rawToken: String, channelId: String, messageId: String): Unit = withContext(Dispatchers.IO) {
+        val token = sanitizeToken(rawToken)
+        executeJsonWithRateLimit(
+            Request.Builder()
+                .url("$baseUrl/channels/$channelId/messages/$messageId")
+                .header("Authorization", "Bot $token")
+                .header("User-Agent", USER_AGENT)
+                .delete()
+                .build(),
+        )
     }
 
     suspend fun sendPhoto(
@@ -215,6 +264,8 @@ class DiscordApi(
         bytes: ByteArray,
         fileName: String,
         caption: String = "",
+        /** 有值时引用这条消息(和文字的 message_reference 同一个值)。 */
+        replyToMessageId: String? = null,
     ) = withContext(Dispatchers.IO) {
         val token = sanitizeToken(rawToken)
         val safeName = fileName.ifBlank { "image.jpg" }
@@ -226,6 +277,12 @@ class DiscordApi(
         }.toMediaType()
         val payloadJson = buildJsonObject {
             if (caption.isNotBlank()) put("content", caption.take(MAX_MESSAGE_CHARS))
+            if (!replyToMessageId.isNullOrBlank()) {
+                put("message_reference", buildJsonObject {
+                    put("message_id", replyToMessageId)
+                    put("fail_if_not_exists", false)
+                })
+            }
         }.toString()
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -312,6 +369,8 @@ class DiscordApi(
         const val DEFAULT_BASE_URL = "https://discord.com/api/v10"
         const val DEVELOPER_PORTAL_URL = "https://discord.com/developers/applications"
         const val MAX_MESSAGE_CHARS = 2000
+        /** 雪花编号按数值比先后(位数多的更新,同位数按字典序)。 */
+        val SNOWFLAKE_ORDER: Comparator<DiscordMessage> = compareBy({ it.id.length }, { it.id })
         const val MAX_DOWNLOAD_BYTES = 20L * 1024L * 1024L
         private const val USER_AGENT = "DiscordBot (https://github.com/wangzan101/Mika, 1.0)"
         private val TOKEN_PATTERN = Regex("^[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{20,}$")
@@ -331,42 +390,5 @@ class DiscordApi(
 
         fun dmProfileUrl(botUserId: String): String =
             "https://discord.com/users/${botUserId.trim()}"
-
-        fun extractPairCode(text: String, expectedCode: String): Boolean {
-            val trimmed = text.trim()
-            if (trimmed.isEmpty() || expectedCode.isBlank()) return false
-            val normalized = when {
-                trimmed.startsWith("!pair ", ignoreCase = true) -> trimmed.substring(6).trim()
-                trimmed.startsWith("/pair ", ignoreCase = true) -> trimmed.substring(6).trim()
-                trimmed.startsWith("pair ", ignoreCase = true) -> trimmed.substring(5).trim()
-                else -> trimmed
-            }
-            return normalized.equals(expectedCode.trim(), ignoreCase = true)
-        }
-
-        fun splitDiscordText(text: String, maxLen: Int = MAX_MESSAGE_CHARS): List<String> {
-            val normalized = text.trim()
-            if (normalized.isEmpty()) return listOf(" ")
-            if (normalized.length <= maxLen) return listOf(normalized)
-            val out = mutableListOf<String>()
-            var pos = 0
-            while (pos < normalized.length) {
-                val end = (pos + maxLen).coerceAtMost(normalized.length)
-                if (end == normalized.length) {
-                    out += normalized.substring(pos)
-                    break
-                }
-                val slice = normalized.substring(pos, end)
-                val breakAt = slice.lastIndexOf("\n\n").takeIf { it > maxLen / 3 }
-                    ?: slice.lastIndexOf('\n').takeIf { it > maxLen / 3 }
-                    ?: slice.lastIndexOf(' ').takeIf { it > maxLen / 3 }
-                    // Hard cut: don't split a surrogate pair across two messages
-                    ?: if (normalized[pos + maxLen - 1].isHighSurrogate() && maxLen > 1) maxLen - 1 else maxLen
-                out += normalized.substring(pos, pos + breakAt).trimEnd()
-                pos += breakAt
-                while (pos < normalized.length && (normalized[pos] == '\n' || normalized[pos] == ' ')) pos++
-            }
-            return out.filter { it.isNotEmpty() }
-        }
     }
 }

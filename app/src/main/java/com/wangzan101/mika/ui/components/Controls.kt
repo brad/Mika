@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -116,7 +117,9 @@ fun MikaSwitch(
     // 简约列表里打开是黑色(深色下反过来:浅色底、深色圆钮),不用强调色
     val plain = LocalPlainList.current
     val on = if (plain) c.ink else c.accent
-    val track by animateColorAsState(if (checked) on else c.greySoft, MikaMotion.switch(reduce), label = "switch-track")
+    // 关着时底色比一般的浅灰块深一倍:白圆钮在白卡片上也看得出是个关着的开关
+    val off = c.greySoft.copy(alpha = c.greySoft.alpha * 2f)
+    val track by animateColorAsState(if (checked) on else off, MikaMotion.switch(reduce), label = "switch-track")
     val thumb = if (plain && c.isDark && checked) c.surface else c.thumb
     val ring = c.floatShadow.copy(alpha = 0.12f)
     Box(
@@ -137,6 +140,13 @@ fun MikaSwitch(
                 val w = r * 2 * thumbStretch
                 val h = r * 2
                 val thumbLeft = (center.x - w / 2).coerceIn(inset, size.width - inset - w)
+                // 圆钮下面一层很淡的投影,让它浮在底色上
+                drawRoundRect(
+                    color = c.floatShadow.copy(alpha = 0.10f),
+                    topLeft = Offset(thumbLeft - 0.5.dp.toPx(), center.y - h / 2 + 0.8.dp.toPx()),
+                    size = Size(w + 1.dp.toPx(), h + 1.dp.toPx()),
+                    cornerRadius = CornerRadius(h / 2),
+                )
                 drawRoundRect(
                     color = ring,
                     topLeft = Offset(thumbLeft - 0.6.dp.toPx(), center.y - h / 2 - 0.1.dp.toPx()),
@@ -208,10 +218,11 @@ fun MikaButton(
     val shape = size.shape
     val interactionSource = remember { MutableInteractionSource() }
     val (targetBg, targetFg) = when (kind) {
-        ButtonKind.Primary -> c.accent to c.onAccent
-        ButtonKind.Secondary -> c.surface to c.accent
+        // 按钮一律黑白:主按钮黑底白字(深色模式反过来),强调色只留给对话里的发送、选中和进度
+        ButtonKind.Primary -> c.ink to c.surface
+        ButtonKind.Secondary -> c.surface to c.ink
         ButtonKind.Tonal -> c.fill to c.ink
-        ButtonKind.Text -> Color.Transparent to c.accent
+        ButtonKind.Text -> Color.Transparent to c.ink
     }
     val bg by animateColorAsState(targetBg, MikaMotion.switch(reduce), label = "btn-bg")
     val fg by animateColorAsState(targetFg, MikaMotion.switch(reduce), label = "btn-fg")
@@ -286,8 +297,10 @@ fun DirectionalIcon(icon: ImageVector, contentDescription: String?, modifier: Mo
 // ---------- 顶栏 ----------
 
 /**
- * 顶栏上的圆形图标按钮,40dp。[glass] 为真时是浮在内容上的白色玻璃圆。
+ * 圆形图标按钮,40dp,顶栏和列表行末尾的操作都用它。[glass] 为真时是浮在内容上的白色玻璃圆。
  * [badge] 为真时右上角一个强调色小圆点(有别的事在进行);[enabled] 为假时变淡、不可点。
+ * 行内小操作(编辑、删除、上移)把 [iconSize] 设成 [MikaSize.TileIcon] 或 [MikaSize.SmallIcon];
+ * [tint] 默认正文色,危险操作传 `c.bad`、次要操作传 `c.ink3`。
  */
 @Composable
 fun BarIconButton(
@@ -297,16 +310,19 @@ fun BarIconButton(
     glass: Boolean = false,
     enabled: Boolean = true,
     badge: Boolean = false,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.Unspecified,
+    iconSize: Dp = MikaSize.Icon,
 ) {
     val c = MikaTheme.colors
     Box(
-        Modifier.size(MikaSize.IconButton)
+        modifier.size(MikaSize.IconButton)
             .then(if (glass) Modifier.floatShadow(c, CircleShape).background(c.surface, CircleShape) else Modifier)
             .clip(CircleShape)
             .clickable(enabled = enabled, onClickLabel = label, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        DirectionalIcon(icon, label, Modifier.size(MikaSize.Icon).alpha(if (enabled) 1f else 0.35f), tint = c.ink)
+        DirectionalIcon(icon, label, Modifier.size(iconSize).alpha(if (enabled) 1f else 0.35f), tint = tint.takeOrElse { c.ink })
         if (badge) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 7.dp).size(8.dp)

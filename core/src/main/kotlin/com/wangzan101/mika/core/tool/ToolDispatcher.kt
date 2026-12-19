@@ -191,6 +191,9 @@ class ToolDispatcher internal constructor(
     /** 自己不动界面、里面的动作一个个经执行入口回来(页面脚本)。 */
     fun composite(name: String): Boolean = registry.declared(name)?.composite == true
 
+    /** 见 [AgentTool.boundedInside]。 */
+    fun boundedInside(name: String): Boolean = registry.declared(name)?.boundedInside == true
+
     /** 不可逆判定按什么看这个工具的目标;只有声明为 External 的工具有。 */
     fun gateTarget(name: String): GateTarget? = registry.declared(name)?.takeIf { it.risk == Risk.External }?.gateTarget
 
@@ -472,7 +475,7 @@ class ToolDispatcher internal constructor(
     private fun stepLabel() = if (ctx.currentStep > 0) "第${ctx.currentStep}步" else "回放"
 
     /** 发给主模型的一张图,按 [ModelImage] 统一编码;[screenshotId] 是屏幕画面的回看编号。 */
-    fun modelImage(img: ByteArray, screenshotId: Int?): Part.Image = ModelImage.part(img, imageOps, screenshotId)
+    fun modelImage(img: ByteArray, screenshotId: Int?): Part = ModelImage.part(img, imageOps, screenshotId)
 
     /**
      * 主模型能看图时此刻在用的那个地方的一帧画面和它的编号(可回看);受保护页面、付款页不给,还什么都没打开、拿不到时为 null。

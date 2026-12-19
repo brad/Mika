@@ -2,7 +2,6 @@
 <resources>
     <string name="slack_title">Slack</string>
     <string name="slack_entry_subtitle">کنترل Mika از طریق پیام خصوصی Slack با Socket Mode</string>
-    <string name="slack_intro">اپلیکیشن شخصی Slack خود را با Socket Mode متصل کنید تا بدون سرور عمومی، کارها و تصاویر را در پیام خصوصی بفرستید.</string>
     <string name="slack_entry_unbound">متصل نیست</string>
     <string name="slack_entry_paused">متوقف شده</string>
     <string name="slack_entry_connected">متصل</string>
@@ -36,16 +35,13 @@
     <string name="slack_status_auth_failed">توکن‌های Slack نامعتبرند</string>
     <string name="slack_status_socket_disabled">Socket Mode غیرفعال است</string>
     <string name="slack_status_network_error">شبکه در دسترس نیست</string>
-    <string name="slack_status_network_error_detail">در انتظار اینترنت برای اتصال دوباره به Slack Socket Mode.</string>
+    <string name="slack_status_network_error_detail">در انتظار اینترنت برای اتصال دوباره به Slack.</string>
     <string name="slack_status_connecting">در حال اتصال…</string>
-    <string name="slack_status_connecting_detail">در حال اتصال به Slack Socket Mode…</string>
+    <string name="slack_status_connecting_detail">در حال اتصال به Slack…</string>
     <string name="slack_account_section">فضای کاری و دسترسی‌ها</string>
     <string name="slack_workspace_label">فضای کاری</string>
     <string name="slack_owner_label">مالک جفت‌شده</string>
     <string name="slack_receive_title">دریافت پیام‌های Slack</string>
-    <string name="slack_receive_subtitle">نگه داشتن اتصال Slack Socket Mode در پس‌زمینه</string>
-    <string name="slack_unlock_title">باز کردن قفل صفحه از راه دور</string>
-    <string name="slack_unlock_subtitle">اجازه به کارهای پیام خصوصی جفت‌شده برای باز کردن قفل دستگاه</string>
     <string name="slack_actions_section">اقدامات</string>
     <string name="slack_send_test">ارسال پیام آزمایشی</string>
     <string name="slack_sending_test">در حال ارسال…</string>
@@ -66,12 +62,11 @@
     <string name="slack_notif_body">در حال گوش دادن به پیام‌های خصوصی Slack</string>
     <string name="slack_notif_turn_off">خاموش کردن</string>
     <string name="slack_open_short">باز کردن</string>
-    <string name="slack_step1_item1_title">۱. App Manifest را کپی کنید</string>
-    <string name="slack_step1_item1_sub">فایل JSON آماده برای Socket Mode</string>
+    <string name="slack_step1_item1_title">۱. پیکربندی آماده را کپی کنید</string>
     <string name="slack_step1_item2_title">۲. برنامه Slack را بسازید و نصب کنید</string>
-    <string name="slack_step1_item2_sub">Slack Apps ← Create New App ← From a manifest ← Install to Workspace</string>
-    <string name="slack_step1_item3_title">۳. توکن‌های App و Bot را کپی کنید</string>
-    <string name="slack_step1_item3_sub">App-Level Token (xapp-, connections:write) و Bot Token (xoxb-)</string>
+    <string name="slack_step1_item2_sub">«باز کردن» ← Create New App ← From a manifest، پیکربندی را جای‌گذاری و Install to Workspace را بزنید.</string>
+    <string name="slack_step1_item3_title">۳. دو توکن را جای‌گذاری کنید</string>
+    <string name="slack_step1_item3_sub">در Basic Information ← App-Level Tokens یک توکن xapp- با connections:write بسازید و در OAuth &amp; Permissions توکن xoxb- را کپی کنید.</string>
     <string name="slack_tokens_label">توکن‌های App و Bot</string>
     <string name="slack_pair_step1_title">۱. کد جفت‌سازی را کپی کنید</string>
     <string name="slack_pair_step2_title">۲. DM را در Slack باز و ارسال کنید</string>
@@ -82,5 +77,12 @@
     <string name="slack_cap_long_replies">پاسخ‌های طولانی (تقسیم خودکار)</string>
     <string name="slack_cap_phone">کارهای از راه دور گوشی</string>
     <string name="slack_supported">پشتیبانی می‌شود</string>
-    <string name="slack_footer">کاملاً خصوصی: فقط پیام‌های خصوصی شناسه Slack جفت‌شده شما پذیرفته می‌شوند و کانال‌ها نادیده گرفته می‌شوند. توکن‌ها با Android Keystore رمزنگاری شده و در پشتیبان‌گیری نیستند.</string>
+    <string name="slack_footer">پیام خصوصی: اینجا فقط حساب Slack جفت‌شده شما می‌تواند با Mika گفتگو کند. کانال‌های فضای کاری و دیگران نادیده گرفته می‌شوند، مگر اینکه «سرورها و گروه‌ها» را روشن کنید. توکن‌ها با امنیت در گوشی ذخیره می‌شوند.</string>
+    <string name="slack_group_step1_title">1. بگذارید برنامه منشن‌ها را دریافت کند</string>
+    <string name="slack_group_step1_sub">برنامه‌هایی که با پیکربندی Mika ساخته شده‌اند تغییری لازم ندارند؛ برای برنامهٔ قدیمی «جزئیات» را ببینید.</string>
+    <string name="slack_group_old_app">برای اینکه برنامهٔ قدیمی ‎@ها را دریافت کند: app_mentions:read را در OAuth &amp; Permissions و app_mention را در Event Subscriptions اضافه کنید و Reinstall to Workspace را بزنید.</string>
+    <string name="slack_group_step2_title">2. برنامه را به کانال دعوت کنید</string>
+    <string name="slack_group_step2_sub">در کانال، /invite @Mika را بفرستید (با نام برنامه خود).</string>
+    <string name="slack_group_step3_title">3. برنامه را منشن کنید</string>
+    <string name="slack_group_step3_sub">بنویسید @Mika و کاری که می‌خواهید. Mika در رشته زیر پیام شما پاسخ می‌دهد.</string>
 </resources>

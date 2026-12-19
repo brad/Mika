@@ -3,6 +3,7 @@ package com.wangzan101.mika.core.agent
 import com.wangzan101.mika.core.screen.observation.Place
 import com.wangzan101.mika.core.screen.observation.PlaceKind
 import com.wangzan101.mika.core.prompt.Feedback
+import com.wangzan101.mika.core.run.RunOrigin
 import com.wangzan101.mika.core.model.Author
 import com.wangzan101.mika.core.learn.knowledge.AppCandidates
 import com.wangzan101.mika.core.learn.knowledge.ChannelAdvisor
@@ -42,6 +43,10 @@ internal suspend fun AgentLoop.prepareOpening(raw: String, rawPrior: List<Turn>)
     val priorTurns = shots.collapse(rawPrior)
     // 通知提醒那一轮没有用户的话,不算进「之前几轮用户说的话」
     earlierGoals = priorTurns.filterNot(NoticeTurn::isNotice).map { it.userText }
+    // 之前几轮用户自己的话也算用户说过的:「记住刚才的地址」能引上一轮说的地址
+    earlierGoals.forEach { utterances?.addEarlier(UserWords.said(it, tools)) }
+    // 前台派来的任务:用户是在前台对话里说的,那边的话同样算
+    deskWords.forEach { utterances?.addEarlier(UserWords.said(it, tools)) }
     val context = Conversation.context(priorTurns)
     // 仅「上一轮用户明确确认 + 再上一轮助手建议/提问」可供 memory_save 跨轮引用;更早轮次与助手原文不收。
     val confirmation = rawPrior.lastOrNull()
@@ -96,6 +101,7 @@ internal suspend fun AgentLoop.prepareHistory(opening: LoopOpening): LoopHistory
         memory = listOfNotNull(ProfileContext.render(profileSnapshot), opening.memoryMessage).takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
         observed = observed,
         deskNote = deskNote,
+        taskSource = taskSourceNote(provenance.origin),
         channel = listOfNotNull(if (knowledge != null) channelLine(matched) else null, AppCandidates.line(candidates)).joinToString("\n").ifEmpty { null },
         knowledge = matched, knowledgeNote = toolsNote(tools.scriptsOffered()), withLinks = flags.deepLinks,
         miniapps = miniapps,
@@ -110,6 +116,13 @@ internal suspend fun AgentLoop.prepareHistory(opening: LoopOpening): LoopHistory
     // 链接只在 open_link 可用时给,且只放行真的给了模型的那几份
     if (flags.deepLinks) start.knowledge.forEach { tools.allowLinks(it) }
     return LoopHistory(history, labels)
+}
+
+/** 任务不是用户在对话里当场说的:电脑经 MCP 派来、自动化或定时触发的,说明一句;其余(对话里、聊天渠道里用户发的、子任务)不带。 */
+internal fun taskSourceNote(origin: RunOrigin): String? = when (origin) {
+    RunOrigin.Mcp -> Feedback["task_source.mcp"]
+    RunOrigin.Trigger -> Feedback["task_source.trigger"]
+    RunOrigin.Ui, RunOrigin.Channel, RunOrigin.Child -> null
 }
 
 /** 前台 App/站点的参考资料补进历史(确定性,不靠关键词猜);技能开局已全部列出,这里不再补。有屏图的 App 再随 APP.md 接一段页面结构。 */
@@ -171,7 +184,7 @@ internal suspend fun AgentLoop.appendSteers(history: MutableList<Message>, updat
         history += Message(Role.User, listOf(Part.Text("$STEER_MARKER\n${shown?.said ?: update.text}")) + shown?.images.orEmpty(), Author.User)
         shown?.details?.forEach { (source, body) -> history += ctx.userScreen(source, body) }
         utterances?.add(UserWords.said(shown?.words ?: update.text, tools))
-        emit(RunEvent.State(now(), "steer_received", RunEvent.clip(Redactor.text(update.messageId))))
+        emit(RunEvent.State(now(), RunEvent.State.STEER_RECEIVED, RunEvent.clip(Redactor.text(update.messageId))))
     }
     return updates.isNotEmpty()
 }

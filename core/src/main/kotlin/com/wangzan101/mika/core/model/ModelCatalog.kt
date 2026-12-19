@@ -107,18 +107,18 @@ data class ModelEndpoint(val protocol: ModelProtocol, val baseUrl: String, val r
 
 /** 列模型为什么失败;[text] 是给人看的原因。 */
 enum class ListFailure(val text: String) {
-    BadUrl("接口地址不对,要以 http:// 或 https:// 开头"),
+    BadUrl("接口地址不对，要以 http:// 或 https:// 开头"),
     Auth("API Key 无效或没有权限"),
     /** 粘贴进来的 Key 含有放不进 HTTP 头的字符。请求没有发出。 */
     IllegalKey("API Key 含有无法使用的字符，请只粘贴密钥本身"),
     Quota("账户额度已用完"),
-    RateLimited("请求太频繁,请稍后再试"),
-    Network("连不上这个地址,请检查网络和接口地址"),
-    ProxyUnreachable("连不上网络代理,或代理没有转发这个请求;请检查设置 › 网络代理"),
-    ProxyAuth("网络代理拒绝了账号或密码,请检查设置 › 网络代理"),
+    RateLimited("请求太频繁，请稍后再试"),
+    Network("连不上这个地址，请检查网络和接口地址"),
+    ProxyUnreachable("连不上网络代理，或代理没有转发这个请求；请检查设置 › 网络代理"),
+    ProxyAuth("网络代理拒绝了账号或密码，请检查设置 › 网络代理"),
     NotSupported("这个服务不提供模型列表"),
-    Server("服务暂时出错,请稍后再试"),
-    BadResponse("返回的内容看不懂,请检查接口地址和接口类型"),
+    Server("服务暂时出错，请稍后再试"),
+    BadResponse("返回的内容看不懂，请检查接口地址和接口类型"),
     ;
 
     companion object {
@@ -132,7 +132,8 @@ enum class ListFailure(val text: String) {
 }
 
 sealed interface ModelListResult {
-    data class Ok(val models: List<ListedModel>) : ModelListResult
+    /** [fromCatalog]:这家列不出模型,[models] 是 Mika 内置的这家的模型清单(见 [ModelFacts.listed])。 */
+    data class Ok(val models: List<ListedModel>, val fromCatalog: Boolean = false) : ModelListResult
     data class Failed(val reason: ListFailure, val detail: String = "") : ModelListResult {
         val message: String get() = if (detail.isEmpty()) reason.text else "${reason.text}($detail)"
     }
@@ -231,6 +232,7 @@ class ModelCatalog(private val http: OkHttpClient) {
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             ?: arch?.str("modality")?.takeIf { "->" in it }?.substringAfter("->")?.split('+')
         val params = (o["supported_parameters"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotEmpty() }
         val caps = o["capabilities"] as? JsonObject
         val modalIn = ((o.obj("modalities")?.get("input") ?: o["input_modalities"]) as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -258,13 +260,15 @@ class ModelCatalog(private val http: OkHttpClient) {
         return ListedModel(
             id = id,
             displayName = (o.str("name") ?: o.str("display_name")).orEmpty(),
-            toolCalls = params?.let { "tools" in it } ?: caps?.obj("tools")?.bool("supported")
-                ?: caps?.bool("function_calling") ?: caps?.bool("tool_calls"),
+            // 有的网关只列思考参数,这时没列 tools 不能说明不支持工具调用。
+            toolCalls = caps?.obj("tools")?.bool("supported") ?: caps?.bool("tools")
+                ?: caps?.bool("function_calling") ?: caps?.bool("tool_calls")
+                ?: params?.takeUnless { it.all(::isReasoningParam) }?.let { "tools" in it },
             vision = inputs?.let { "image" in it } ?: modalIn?.let { m -> m.any { it == "image" || it.startsWith("image/") } }
                 ?: modality?.let { "image" in it } ?: o.bool("supports_image_in") ?: caps?.bool("vision"),
             contextTokens = o.int("context_length") ?: o.int("context_window") ?: o.int("max_context_length")
                 ?: o.obj("limit")?.int("context"),
-            reasoning = params?.let { "reasoning" in it || "include_reasoning" in it } ?: caps?.obj("reasoning")?.bool("supported")
+            reasoning = params?.any(::isReasoningParam) ?: caps?.obj("reasoning")?.bool("supported")
                 ?: o.bool("supports_reasoning") ?: reasoningLevels?.let { it.isNotEmpty() },
             endpoint = endpoint,
             reasoningEfforts = efforts,
@@ -278,6 +282,9 @@ class ModelCatalog(private val http: OkHttpClient) {
             },
         )
     }
+
+    private fun isReasoningParam(name: String): Boolean =
+        name == "reasoning" || name == "include_reasoning" || name.startsWith("reasoning_") || name.startsWith("reasoning.")
 
     private fun anthropicModel(o: JsonObject): ListedModel? {
         val id = o.str("id")?.takeIf { it.isNotBlank() } ?: return null
@@ -407,7 +414,7 @@ class ModelCatalog(private val http: OkHttpClient) {
         // 403 带 insufficient_quota 是额度用尽,不是 Key 无效;和 [ModelHttp.openAiError] 保持同一顺序(额度先于 403)。
         status == 402 || body.contains("insufficient_quota") -> ModelListResult.Failed(ListFailure.Quota)
         // Gemini 对无效 Key 回 400 INVALID_ARGUMENT,原因写在内容里
-        status == 400 && (body.contains("API_KEY_INVALID") || body.contains("API key not valid")) -> ModelListResult.Failed(ListFailure.Auth)
+        ModelHttp.isGeminiInvalidKey(status, body) -> ModelListResult.Failed(ListFailure.Auth)
         status == 429 -> ModelListResult.Failed(ListFailure.RateLimited)
         status == 404 || status == 405 || status == 501 -> ModelListResult.Failed(ListFailure.NotSupported)
         status in 500..599 -> ModelListResult.Failed(ListFailure.Server, "HTTP $status")

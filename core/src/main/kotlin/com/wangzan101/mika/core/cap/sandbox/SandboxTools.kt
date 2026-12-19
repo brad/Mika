@@ -3,8 +3,6 @@ package com.wangzan101.mika.core.cap.sandbox
 import com.wangzan101.mika.core.tool.okObj
 import com.wangzan101.mika.core.tool.fail
 import com.wangzan101.mika.core.model.Part
-import com.wangzan101.mika.core.workspace.DeviceFileSearchQuery
-import com.wangzan101.mika.core.workspace.DeviceFileImport
 import com.wangzan101.mika.core.tool.SubActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -57,8 +55,6 @@ internal const val MAX_READ_BYTES = 262_144
 /** 运行环境没准备好时,工具最多等这么久(首次启动解包约一两分钟)。 */
 internal const val PREPARE_WAIT_MS = 120_000L
 private const val MIN_FREE = 500 * MB
-private const val WORKSPACE_WARN = 2 * GB
-private const val WORKSPACE_MAX = 4 * GB
 /** 新建文件的权限位,与设备上 openWrite 新建时用的一致(0600)。 */
 private const val NEW_FILE_MODE = 384
 private val PERM_BITS = mapOf(
@@ -103,7 +99,12 @@ private const val HINT_TRUNCATED = "The output was clipped to its head and tail.
 private const val HINT_DROPPED = "Only the first 1 MB of output was kept. Write large output to a file instead of printing it."
 private const val HINT_TIMED_OUT = "The command hit its time limit and was stopped. Use a larger timeoutSec (up to 600) or do less per command."
 private const val HINT_KILLED = "Killed by the system (out of memory): the system killed the command, most likely for lack of memory. Use a lighter approach (smaller inputs, process in parts)."
-private const val HINT_WORKSPACE_BIG = "The workspace uses more than 2 GB; delete files you no longer need (over 4 GB, writing is refused)."
+private fun hintWorkspaceBig(warnBytes: Long, maxBytes: Long): String =
+    "The workspace uses more than ${capacity(warnBytes)}; delete files you no longer need (over ${capacity(maxBytes)}, writing is refused)."
+
+/** 上限的显示值:整 GB 写成「N GB」,其余向上取整到 MB(设置里的档位都是整 GB)。 */
+private fun capacity(bytes: Long): String =
+    if (bytes >= GB && bytes % GB == 0L) "${bytes / GB} GB" else "${(bytes + MB - 1) / MB} MB"
 
 /** 六个沙箱工具的执行;文件类工具由 Kotlin 直接读写宿主目录,不起沙箱进程。 */
 /** search_files 的上限:最多搜多少个文件、读多少字节、用多久。 */
@@ -135,7 +136,6 @@ internal class SandboxTools(
     private val onScript: ((String) -> Unit)? = null,
     private val prepareWaitMs: Long = PREPARE_WAIT_MS,
     private val folderAccess: Boolean = false,
-    private val folderFileImporter: FolderFileImporter? = null,
 ) {
     /** 设备支持就提供工具:运行环境首次启动时在后台准备,工具调用时等它。 */
     fun available(): Boolean = sandbox.status() !is SandboxStatus.Unsupported
@@ -167,36 +167,16 @@ internal class SandboxTools(
             outcome = result.outcome, frame = result.frame, images = result.images, record = result.record, screenElements = result.screenElements)
     }
 
-    val foldersAvailable get() = folderAccess && available() && sandbox.folderFiles != null
-    val folderImportAvailable get() = foldersAvailable && folderFileImporter != null
-    private fun folders(): FolderFiles = sandbox.folderFiles?.takeIf { folderAccess && available() }
-        ?: throw SandboxError("folder_access_denied", "Folder access is unavailable for this task.", true)
-
-    suspend fun searchFolders(query: DeviceFileSearchQuery) = folders().search(query)
-
-    suspend fun importFolderFile(path: String): DeviceFileImport {
-        val importer = folderFileImporter?.takeIf { foldersAvailable }
-            ?: throw SandboxError("folder_access_denied", "Folder import is unavailable for this task.", true)
-        return importer.importFile(path, workspace())
-    }
-
-    internal fun listFolders(a: Args): ToolExecution {
-        val path = a.str("path", max = 4096)
-        val page = folders().list(path)
-        return ToolExecution(okObj {
-            put("entries", JsonArray(page.entries.map { e -> buildJsonObject {
-                put("path", e.path); put("name", e.name); put("isDirectory", e.directory); put("writable", e.writable)
-                e.size?.let { put("size", it) }
-                e.displayLocation?.let { put("displayLocation", it) }
-            } }))
-            put("truncated", page.truncated)
-            if (page.entries.isEmpty() && !page.truncated && (path == null || path == "/folders"))
-                put("hint", "To grant a folder, use Mika settings > Device folders.")
-        })
+    private fun folders(path: String): FolderFiles {
+        val files = sandbox.folderFiles?.takeIf { folderAccess && available() }
+            ?: throw SandboxError("folder_access_denied", "Folder access is unavailable for this task.", true)
+        if (path == FolderFiles.DOWNLOAD || path.startsWith("${FolderFiles.DOWNLOAD}/"))
+            throw SandboxError("import_required", "Download is read-only. Use copy_device_file and work on the workspace copy.", true)
+        return files
     }
 
     private fun readFolder(a: Args, path: String): ToolExecution {
-        val bytes = folders().read(path)
+        val bytes = folders(path).read(path)
         val offset = a.int("offset", 0, Int.MAX_VALUE) ?: 0
         val limit = a.int("limit", 1, MAX_READ_BYTES) ?: DEFAULT_READ
         val chunk = bytes.copyOfRange(offset.coerceAtMost(bytes.size), (offset.toLong() + limit).coerceAtMost(bytes.size.toLong()).toInt())
@@ -215,7 +195,7 @@ internal class SandboxTools(
     private fun writeFolder(a: Args, path: String, bytes: ByteArray, append: Boolean, expected: String? = a.str("expectedSha256", max = 64)): ToolExecution {
         if (bytes.size > FolderFiles.MAX_BYTES) return fail("file_too_large", "Granted-folder text files are limited to 1 MiB.")
         if (decodeUtf8(bytes, 0, true) == null) return fail("not_text", "Only UTF-8 text is supported in granted folders.")
-        val saved = folders().write(path, bytes, expected, append)
+        val saved = folders(path).write(path, bytes, expected, append)
         return ToolExecution(okObj {
             put("path", path); put("bytesWritten", bytes.size); put("size", saved.size); put("sha256", FolderFiles.hash(saved))
         })
@@ -409,7 +389,19 @@ internal class SandboxTools(
         })
     }
 
-    private fun workspaceHint(ws: String) = HINT_WORKSPACE_BIG.takeIf { sandbox.workspaceBytes(ws) > WORKSPACE_WARN }
+    /** 工作区用到设置上限的一半时提醒清理;上限本身由设置 › 任务运行 › 单个工作区上限决定。 */
+    private fun workspaceHint(ws: String): String? {
+        val max = sandbox.workspaceMaxBytes()
+        val warn = max / 2
+        return hintWorkspaceBig(warn, max).takeIf { sandbox.workspaceBytes(ws) > warn }
+    }
+
+    /** 工作区超过设置的上限时拒绝写(write_file/edit_file 共用);没超为 null。 */
+    private fun workspaceFull(ws: String): ToolExecution? {
+        val max = sandbox.workspaceMaxBytes()
+        if (sandbox.workspaceBytes(ws) <= max) return null
+        return fail("storage_low", "The workspace uses more than ${capacity(max)}, so writing is refused. Delete files you no longer need.", recoverable = false)
+    }
 
     /** 规范化后的沙箱路径与它在关口里的 (根目录, 相对路径);越界(含链接指到外面)为 null。 */
     private class Target(val path: String, val root: File, val rel: String) {
@@ -563,7 +555,7 @@ internal class SandboxTools(
         val t = resolve(ws, raw, write = true) ?: return outside()
         val path = t.path
         if (content.size > MAX_WRITE) return fail("file_too_large", "content is ${content.size} bytes; at most 1 MB per write. Write in parts with append.")
-        if (sandbox.workspaceBytes(ws) > WORKSPACE_MAX) return fail("storage_low", "The workspace uses more than 4 GB, so writing is refused. Delete files you no longer need.", recoverable = false)
+        workspaceFull(ws)?.let { return it }
         a.str("expectedSha256", max = 64)?.let { expected -> changedSince(t, expected)?.let { return it } }
         // 非 append:同一目录写临时文件再改名,写到一半失败(磁盘满、进程被杀)原文件还在;
         // append:已有的文件在句柄上核实(普通文件、一个硬链接、在工作区里)之后接着写
@@ -626,7 +618,7 @@ internal class SandboxTools(
         val count = a.int("count", 1, 10_000) ?: 1
         val expected = a.str("expectedSha256", max = 64)
         if (FolderFiles.owns(raw)) {
-            val before = folders().read(raw)
+            val before = folders(raw).read(raw)
             if (expected != null && !FolderFiles.hash(before).equals(expected, ignoreCase = true)) return changed(raw)
             val text = decodeUtf8(before, 0, true)?.first ?: return fail("not_text", "Only UTF-8 text is supported in granted folders.")
             val edited = replaceExact(raw, text, old, new, count).let { (refusal, out) -> out ?: return refusal!! }
@@ -634,7 +626,7 @@ internal class SandboxTools(
             return if (r.content["ok"] == JsonPrimitive(true)) ToolExecution(JsonObject(r.content + ("replacements" to JsonPrimitive(count)))) else r
         }
         val t = resolve(ws, raw, write = true) ?: return outside()
-        if (sandbox.workspaceBytes(ws) > WORKSPACE_MAX) return fail("storage_low", "The workspace uses more than 4 GB, so writing is refused. Delete files you no longer need.", recoverable = false)
+        workspaceFull(ws)?.let { return it }
         var mode = NEW_FILE_MODE
         val before = try {
             sandbox.files.openRead(t.root, t.rel).use { g ->
@@ -795,8 +787,10 @@ internal class SandboxTools(
                 }
             } }
         }
-        val saved = sandbox.share(f, name)
-        return ToolExecution(okObj { put("savedAs", saved) })
+        val download = a.bool("download", false)
+        val saved = sandbox.share(f, name, download)
+        // 存到「下载」时回存到哪;放进对话时回对话里显示的名字。没有对话可放时 share 自己存到「下载」,路径照样回
+        return ToolExecution(okObj { if (download || saved.startsWith("Download/")) put("savedAs", saved) else put("shown", saved) })
     }
 
     private fun notText(path: String, size: Long, type: String, why: String) = ToolExecution(buildJsonObject {

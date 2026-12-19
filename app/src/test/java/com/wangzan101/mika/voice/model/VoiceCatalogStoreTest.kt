@@ -17,6 +17,39 @@ import org.junit.Test
 
 class VoiceCatalogStoreTest {
     @Test
+    fun `removing a custom think backup frees its slot even while using the main model`() {
+        val backend = MemoryVoiceCatalogBackend()
+        val store = VoiceCatalogStore(backend)
+        store.setCallStyle(think = ThinkModel.Main)
+        store.setThinkOwnModel("primary")
+        val backups = List(VoiceSelections.MAX_THINK_FALLBACKS) { "backup-$it" }
+        backups.forEach { assertTrue(store.addThinkFallback(it)) }
+        assertFalse(store.addThinkFallback("new"))
+
+        store.reconcileProviderModels { it != backups[1] }
+        val reloaded = VoiceCatalogStore(backend)
+        assertTrue(reloaded.addThinkFallback("new"))
+        val selections = reloaded.state.value.selections
+        assertEquals(ThinkModel.Main, selections.think)
+        assertEquals("primary", selections.thinkOwnConfigId)
+        assertEquals(backups - backups[1] + "new", selections.thinkOwnFallbacks)
+    }
+
+    @Test
+    fun `repair clears a deleted primary without activating disabled backups`() {
+        val store = VoiceCatalogStore(MemoryVoiceCatalogBackend())
+        store.setCallStyle(think = ThinkModel.Own)
+        store.setThinkUseFallbackChain(false)
+        store.setThinkOwnModel("gone")
+        assertTrue(store.addThinkFallback("backup"))
+        store.reconcileProviderModels { it == "backup" }
+        val selections = store.state.value.selections
+        assertNull(selections.thinkOwnConfigId)
+        assertEquals(listOf("backup"), selections.thinkOwnFallbacks)
+        assertFalse(selections.thinkUseFallbackChain)
+    }
+
+    @Test
     fun `same model keeps STT and TTS bindings independent`() {
         val store = VoiceCatalogStore(FakeBackend())
         store.upsertService(testService)
@@ -155,6 +188,7 @@ class VoiceCatalogStoreTest {
         store.deleteModel(ttsRef)
 
         assertTrue(store.state.value.models.isEmpty())
+        assertEquals(listOf(testService), store.state.value.services)
         assertEquals(SttSelection.Off, store.state.value.selections.stt)
         assertNull(store.state.value.selections.tts)
         assertEquals(VoiceVerification.Unverified, store.verification(sttRef))
@@ -246,6 +280,50 @@ class VoiceCatalogStoreTest {
         assertEquals(ttsRef, restored.state.value.selections.tts)
         assertEquals(emptyList<VoiceModelRef>(), restored.state.value.selections.ttsFallbacks)
     }
+
+    @Test
+    fun `deleting last model keeps the service and its key`() {
+        val store = VoiceCatalogStore(FakeBackend())
+        val service = VoiceService("owned", "Owned", VoiceAccount.VoiceOwned("secret-1"))
+        val model = VoiceModel(service.id, "only", "Only", stt = sttBinding)
+        val ref = VoiceModelRef(service.id, model.id, VoiceCapability.STT)
+        store.upsertService(service)
+        store.upsertModel(model)
+        store.setSttSelection(SttSelection.Model(ref))
+
+        store.deleteModel(ref)
+        assertEquals(listOf(service), store.state.value.services)
+        assertTrue(store.state.value.models.isEmpty())
+        assertEquals(SttSelection.Off, store.state.value.selections.stt)
+    }
+
+    @Test
+    fun `ordinary none service can be explicitly deleted with zero models`() {
+        val store = VoiceCatalogStore(FakeBackend())
+        store.upsertService(VoiceService("plain", "Plain", VoiceAccount.None))
+
+        assertTrue(store.deleteServices(setOf("plain")))
+        assertTrue(store.state.value.services.isEmpty())
+    }
+
+    @Test
+    fun `protected services are rejected together without a catalog write`() {
+        val backend = FakeBackend()
+        val store = VoiceCatalogStore(backend)
+        val protectedServices = listOf(
+            VoiceService("provider", "Provider", VoiceAccount.ExistingProvider("chat")),
+            VoiceService(SttSelectionController.SYSTEM_STT_SERVICE.id, "System", VoiceAccount.None),
+            VoiceService(OnDeviceCatalog.SERVICE_ID, "On device", VoiceAccount.None),
+        )
+        protectedServices.forEach(store::upsertService)
+        val before = store.state.value
+        val writesBefore = backend.writeAttempts
+
+        assertFalse(store.deleteServices(protectedServices.mapTo(mutableSetOf()) { it.id }))
+        assertSame(before, store.state.value)
+        assertEquals(writesBefore, backend.writeAttempts)
+    }
+
 
     private data class Fixture(val store: VoiceCatalogStore, val backend: FakeBackend)
 
